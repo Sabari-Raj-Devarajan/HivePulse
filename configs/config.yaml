@@ -1,0 +1,25 @@
+audio:
+  sample_rate: 16000
+  window_seconds: 5.0
+  bandpass_low_hz: 100
+  bandpass_high_hz: 600
+  silence_rms_threshold: 0.0001
+
+features:
+  n_mfcc: 20
+  n_mels: 128
+  mel_frames: 128
+  n_fft: 1024
+  hop_length: 512
+
+data:
+  random_seed: 42
+  train_fraction: 0.70
+  validation_fraction: 0.15
+  test_fraction: 0.15
+
+hybrid:
+  batch_size: 32
+  epochs: 25
+  learning_rate: 0.001
+  dropout: 0.35
