@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from math import gcd
 from pathlib import Path
 from typing import BinaryIO
 
 import librosa
 import numpy as np
 import soundfile as sf
-from scipy.signal import butter, sosfiltfilt, welch
+from scipy.integrate import trapezoid
+from scipy.signal import butter, resample_poly, sosfiltfilt, welch
 
 SAMPLE_RATE = 16_000
 WINDOW_SECONDS = 5.0
@@ -32,8 +34,13 @@ class WindowAnalysis:
 
 def load_audio(path: str | Path | BinaryIO, sample_rate: int = SAMPLE_RATE) -> np.ndarray:
     """Load audio as mono float32 at the requested sample rate."""
-    signal, _ = librosa.load(path, sr=sample_rate, mono=True)
-    return np.asarray(signal, dtype=np.float32)
+    try:
+        signal, source_rate = sf.read(path, dtype="float32", always_2d=True)
+    except sf.LibsndfileError:
+        signal, _ = librosa.load(path, sr=sample_rate, mono=True)
+        return np.asarray(signal, dtype=np.float32)
+    mono = signal.mean(axis=1, dtype=np.float32)
+    return resample_mono(mono, int(source_rate), sample_rate)
 
 
 def resample_mono(signal: np.ndarray, source_rate: int, target_rate: int = SAMPLE_RATE) -> np.ndarray:
@@ -46,7 +53,8 @@ def resample_mono(signal: np.ndarray, source_rate: int, target_rate: int = SAMPL
         raise ValueError("Sample rates must be positive.")
     if source_rate == target_rate:
         return signal
-    return librosa.resample(signal, orig_sr=source_rate, target_sr=target_rate).astype(np.float32)
+    divisor = gcd(source_rate, target_rate)
+    return resample_poly(signal, target_rate // divisor, source_rate // divisor).astype(np.float32)
 
 
 def slice_windows(
@@ -75,6 +83,8 @@ def analyze_window(
     waveform: np.ndarray,
     sample_rate: int = SAMPLE_RATE,
     silence_threshold: float = SILENCE_RMS_THRESHOLD,
+    low_hz: float = 100.0,
+    high_hz: float = 600.0,
 ) -> WindowAnalysis:
     """Reject invalid/silent windows, then apply the required Butterworth band-pass."""
     samples = np.asarray(waveform, dtype=np.float32)
@@ -83,9 +93,9 @@ def analyze_window(
     rms = float(np.sqrt(np.mean(np.square(samples, dtype=np.float64))))
     if not np.isfinite(rms) or rms < silence_threshold:
         return WindowAnalysis(AudioStatus.SILENT_INVALID, samples, rms)
-    if sample_rate <= 1200:
-        raise ValueError("Sample rate must exceed twice the 600 Hz upper passband edge.")
-    sos = butter(4, (100, 600), btype="bandpass", fs=sample_rate, output="sos")
+    if low_hz <= 0 or high_hz <= low_hz or sample_rate <= 2 * high_hz:
+        raise ValueError("Band-pass cutoffs must satisfy 0 < low < high < Nyquist.")
+    sos = butter(4, (low_hz, high_hz), btype="bandpass", fs=sample_rate, output="sos")
     filtered = sosfiltfilt(sos, samples).astype(np.float32)
     return WindowAnalysis(AudioStatus.OK, filtered, rms)
 
@@ -99,7 +109,7 @@ def band_power_log10(waveform: np.ndarray, sample_rate: int = SAMPLE_RATE) -> fl
     band = (frequencies >= 100) & (frequencies <= 600)
     if not band.any():
         raise ValueError("The sampled signal has no Welch bins in the requested band.")
-    power = float(np.trapz(density[band], frequencies[band]))
+    power = float(trapezoid(density[band], frequencies[band]))
     return float(np.log10(max(power, np.finfo(np.float64).tiny)))
 
 

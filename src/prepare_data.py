@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,8 @@ AUDIO_EXTENSIONS = {".wav", ".flac", ".ogg", ".mp3", ".m4a"}
 BUCKETS = {
     "queen_present": "queen_present",
     "queen_absent": "queen_absent",
+    "QueenBee Present": "queen_present",
+    "QueenBee Absent": "queen_absent",
     "gate_bee": "gate_bee",
     "gate_nobee": "gate_nobee",
     "noise_eval": "noise_eval",
@@ -55,7 +58,10 @@ def discover_sources() -> list[SourceSegment]:
         if not directory.exists():
             continue
         for path in sorted(p for p in directory.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS):
-            sources.append(SourceSegment(f"{folder}/{path.relative_to(directory).as_posix()}", path, category))
+            relative = path.relative_to(directory).with_suffix("").as_posix()
+            source_stem = re.sub(r"_chunk\d+$", "", relative, flags=re.IGNORECASE)
+            source_id = f"{category}/{source_stem}"
+            sources.append(SourceSegment(source_id, path, category))
     return sources
 
 
@@ -154,11 +160,18 @@ def build_manifest(
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     fields = ["path", "source_id", "category", "label", "split", "start_seconds", "duration_seconds", "snr_db"]
     row_count = 0
+    cached_path: Path | None = None
+    cached_audio: np.ndarray | None = None
     with manifest_path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=fields)
         writer.writeheader()
         for source in sources:
-            audio = load_audio(source.path)
+            if source.path != cached_path:
+                cached_audio = load_audio(source.path)
+                cached_path = source.path
+            audio = cached_audio
+            if audio is None:
+                raise RuntimeError(f"Audio cache was not populated for {source.path}")
             begin = int(source.start_seconds * SAMPLE_RATE)
             finish = len(audio) if source.end_seconds is None else min(len(audio), int(source.end_seconds * SAMPLE_RATE))
             if begin >= finish:

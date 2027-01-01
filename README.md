@@ -69,8 +69,26 @@ python -m src.train_hybrid
 ```
 
 The baseline trains standardized SVC and Random Forest classifiers, reports
-accuracy, macro F1, and confusion matrices, and fits an Isolation Forest on
-queen-present training features. The hybrid checkpoint is
+accuracy, balanced accuracy, macro F1, and confusion matrices, and fits an
+Isolation Forest on queen-present training features. Extracted baseline
+features are cached under `data/interim/features_baseline/`.
+
+Run a small timed baseline check, then the full baseline:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.train_baseline --smoke
+.\.venv\Scripts\python.exe -m src.train_baseline
+```
+
+The hybrid feature/tensor cache is under `data/interim/features_hybrid/`. For a
+short CPU/GPU timing benchmark before the configured 25-epoch run:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.train_hybrid --epochs 2 --max-train-samples 256 --max-eval-samples 128
+```
+
+The script selects CUDA when available and otherwise explicitly runs on CPU.
+The hybrid checkpoint is
 `checkpoints/hybrid_best.pt`. Other generated model artifacts and reports are
 written under `checkpoints/` and `outputs/`.
 

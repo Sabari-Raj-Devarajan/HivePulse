@@ -29,20 +29,21 @@ def create_profile(
     anomaly_scorer: Callable[[np.ndarray], float],
     profile_dir: Path = PROFILE_DIR,
 ) -> Path:
+    """Create a profile; stress scoring receives filtered chunks, anomaly scoring raw chunks."""
     if not re.fullmatch(r"[A-Za-z0-9_-]+", hive_name):
         raise ValueError("Hive name may contain only letters, numbers, underscores, and hyphens.")
     mono = resample_mono(audio, sample_rate, SAMPLE_RATE)
     windows = slice_windows(mono, WINDOW_SAMPLES)
     if len(windows) != 6:
         raise ValueError("Baseline audio must contain exactly six complete five-second chunks (30 seconds).")
-    valid: list[np.ndarray] = []
+    valid: list[tuple[np.ndarray, np.ndarray]] = []
     for window in windows:
         result = analyze_window(window)
         if result.status.value != "OK":
             raise ValueError("Baseline contains a silent or invalid five-second chunk.")
-        valid.append(result.waveform)
-    stress = [float(stress_scorer(window)) for window in valid]
-    anomaly = [float(anomaly_scorer(window)) for window in valid]
+        valid.append((window, result.waveform))
+    stress = [float(stress_scorer(filtered)) for _, filtered in valid]
+    anomaly = [float(anomaly_scorer(raw)) for raw, _ in valid]
     profile = {
         "hive_name": hive_name,
         "sample_rate": SAMPLE_RATE,
