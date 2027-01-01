@@ -39,7 +39,19 @@ def _read_uploaded_audio(upload) -> tuple[np.ndarray, int]:
     return resample_mono(audio, int(sample_rate)), SAMPLE_RATE
 
 
-def _score_window(model: HiveHybrid | None, window: np.ndarray) -> tuple[float | None, float | None, np.ndarray, np.ndarray]:
+def _anomaly_feature_vector(input_rms: float, filtered: np.ndarray, mfcc: np.ndarray) -> np.ndarray:
+    filtered_rms = float(np.sqrt(np.mean(np.square(filtered, dtype=np.float64))))
+    summary = np.asarray(
+        [input_rms, filtered_rms, band_power_log10(filtered)],
+        dtype=np.float32,
+    )
+    return np.concatenate((mfcc, summary)).astype(np.float32, copy=False)
+
+
+def _score_window(
+    model: HiveHybrid | None,
+    window: np.ndarray,
+) -> tuple[float | None, float | None, np.ndarray, np.ndarray, np.ndarray]:
     analyzed = analyze_window(window)
     if analyzed.status.value != "OK":
         raise ValueError("SILENT_INVALID")
@@ -48,14 +60,29 @@ def _score_window(model: HiveHybrid | None, window: np.ndarray) -> tuple[float |
     if model is not None:
         with torch.no_grad():
             stress = float(model(torch.from_numpy(mel[None, None]), torch.from_numpy(mfcc[None]))[0, 0])
-    return stress, band_power_log10(analyzed.waveform), mfcc, mel
+    vigor_raw = band_power_log10(analyzed.waveform)
+    anomaly_features = _anomaly_feature_vector(analyzed.rms, analyzed.waveform, mfcc)
+    return stress, vigor_raw, mfcc, mel, anomaly_features
 
 
 def _anomaly_score(vector: np.ndarray, detector) -> tuple[float | None, bool | None]:
     if detector is None:
         return None, None
-    score = float(-detector.score_samples(vector.reshape(1, -1))[0])
-    return score, bool(detector.predict(vector.reshape(1, -1))[0] < 0)
+    features = np.asarray(vector, dtype=np.float32)
+    if features.ndim != 1:
+        raise ValueError(f"IsolationForest needs one 1D feature vector; received shape {features.shape}.")
+    expected = getattr(detector, "n_features_in_", None)
+    if expected is not None and features.size != int(expected):
+        raise ValueError(
+            f"IsolationForest expects {int(expected)} features but the app supplied {features.size}. "
+            "Build the vector with 40 MFCC mean/std values plus input RMS, filtered RMS, "
+            "and log10 Welch band power (100-600 Hz)."
+        )
+    if not np.isfinite(features).all():
+        raise ValueError("IsolationForest features must all be finite.")
+    batch = features.reshape(1, -1)
+    score = float(-detector.score_samples(batch)[0])
+    return score, bool(detector.predict(batch)[0] < 0)
 
 
 def _demo_options() -> tuple[list[tuple[str, bytes]], list[tuple[str, bytes]]]:
@@ -118,11 +145,11 @@ def main() -> None:
         return
 
     windows = slice_windows(audio, WINDOW_SAMPLES)
-    valid: list[tuple[float | None, float, np.ndarray, np.ndarray]] = []
+    valid: list[tuple[float | None, float, np.ndarray, np.ndarray, np.ndarray]] = []
     for window in windows:
         try:
-            stress, vigor_raw, mfcc, mel = _score_window(model, window)
-            valid.append((stress, vigor_raw, mfcc, mel))
+            stress, vigor_raw, mfcc, mel, anomaly_features = _score_window(model, window)
+            valid.append((stress, vigor_raw, mfcc, mel, anomaly_features))
         except ValueError as error:
             if str(error) == "SILENT_INVALID":
                 st.warning("SILENT_INVALID: one or more five-second windows are silent or invalid.")
@@ -133,7 +160,7 @@ def main() -> None:
         return
 
     raw_stress = None if model is None else float(np.mean([item[0] for item in valid if item[0] is not None]) * 100)
-    anomaly_results = [_anomaly_score(item[2], detector) for item in valid]
+    anomaly_results = [_anomaly_score(item[4], detector) for item in valid]
     anomaly_scores = [score for score, _ in anomaly_results if score is not None]
     raw_anomaly = None if not anomaly_scores else float(np.mean(anomaly_scores))
     anomaly_flags = [flag for _, flag in anomaly_results if flag is not None]
@@ -169,8 +196,15 @@ def main() -> None:
                         )
 
                 def anomaly_scorer(window: np.ndarray) -> float:
-                    vector = extract_mfcc_stats(window)
-                    return float(-detector.score_samples(vector.reshape(1, -1))[0])
+                    analyzed = analyze_window(window)
+                    if analyzed.status.value != "OK":
+                        raise ValueError("Baseline contains a silent or invalid five-second chunk.")
+                    mfcc = extract_mfcc_stats(analyzed.waveform)
+                    vector = _anomaly_feature_vector(analyzed.rms, analyzed.waveform, mfcc)
+                    score, _ = _anomaly_score(vector, detector)
+                    if score is None:
+                        raise RuntimeError("IsolationForest is unavailable while creating the profile.")
+                    return score
 
                 saved = create_profile(
                     hive_name,
